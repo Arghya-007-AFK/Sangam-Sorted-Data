@@ -300,7 +300,7 @@
 
   <div class="meet">
     <button id="flow" disabled>Let the waters meet</button>
-    <div class="hint">Merges the two into one Total sheet of 18 columns, tidies the name column, and downloads the workbook.</div>
+    <div class="hint">Merges the two into one Total sheet of 19 columns, tidies the name column, and downloads the workbook.</div>
     <div id="status" aria-live="polite"></div>
   </div>
 </main>
@@ -322,7 +322,7 @@
   else root.MergeCore = factory();
 })(typeof self !== "undefined" ? self : this, function () {
 
-  const OUT_HEADERS = ["createdAt","Day","name","email","phoneNumber","country_code",
+  const OUT_HEADERS = ["createdAt","Day","name","First Name","email","phoneNumber","country_code",
     "without country code","Amount","AgeGroup","Profession (PG)","Exp","paymentSlug","platform","Lead",
     "msg1","msg2","msg3","msg4"];
   const SOURCE_ORDER = ["Main","Exotic","Bootcamp"];   // row order inside the Total sheet
@@ -377,7 +377,7 @@
   const NAME_JUNK = new Set(["unknown","unknown unknown","na","n a","nil","null","none","no","yes","ok","okay","test","testing",
     "abc","abcd","abc def","xyz","asdf","asdfgh","qwerty","user","student","learner","self","myself","me","hi","hii","hiii","hello","helo","hey",
     "sir","madam","mam","bro","boss","dummy","fake","random","anonymous","anon","guest","admin","name","your name","full name",
-    "first name","last name","enter name","not available","nothing","god","customer","client","friend","person","human",
+    "first name","last name","enter name","no name","not available","nothing","god","customer","client","friend","person","human",
     "someone","nobody","anybody","sample","example","demo","temp"]);
   const NAME_SHORT_OK = new Set(["om","al","jo","ed","bo"]);           // the few real two-letter names
   // Letters a name may be written in: Latin (with accents and combining marks), the Indian scripts, Arabic; plus
@@ -420,6 +420,22 @@
       if (looksLikeName(stripped)) return { name: stripped, fix: "trimmed" };
     }
     return { name: NAME_PLACEHOLDER, fix: "replaced" };                  // "8719909207", "25/11/2026", "G562"
+  }
+
+  // First name: the first real word of the cleaned name, skipping honorifics, initials and two-letter abbreviations
+  // ("Dr. Priya Shah" → "Priya", "S Roy" → "Roy", "G.A. Manjunatha" → "Manjunatha", "Ch Subbarao" → "Subbarao",
+  // "Mo Nizam" → "Nizam"), while a name that is only two letters ("Om") stands as it is. The placeholder stays whole.
+  const NAME_PREFIX = new Set(["dr","mr","mrs","ms","miss","mx","md","mohd","sk","sri","shri","shree","sree","smt","prof",
+    "er","adv","ca","sir","thiru","selvi","kumari"]);
+  function firstName(name) {
+    if (name === NAME_PLACEHOLDER) return name;
+    const words = String(name).trim().split(/[\s,.]+/u).map(w => w.replace(EDGE_JUNK, "")).filter(Boolean);
+    const letters = w => [...w.replace(/[^\p{L}\p{M}]/gu, "")].length;
+    const plain = w => !NAME_PREFIX.has(w.toLowerCase());
+    return words.find(w => letters(w) >= 3 && plain(w))      // the usual case
+        || words.find(w => letters(w) >= 2 && plain(w))      // "Om", "Al"
+        || words.find(w => letters(w) >= 3)                  // "B A Sri" → "Sri"
+        || words[0] || name;
   }
 
   function parseDMY(s) { // "23-08-2026 0.37"  (dd-mm-yyyy H.MM)
@@ -475,7 +491,7 @@
         cells: [
           p ? { date: true, v: excelSerial(p) } : g(row, "createdAt"),
           p ? dayLabel(p) : "",
-          nm.name, g(row, "email"),
+          nm.name, firstName(nm.name), g(row, "email"),
           toNum(g(row, "phoneNumber")), toNum(g(row, "country_code")), toNum(g(row, "without country code")),
           toAmt(g(row, "Amount")), dash(g(row, "AgeGroup")), prof,
           "NA", g(row, "paymentSlug"), "NA", lead,
@@ -502,7 +518,7 @@
       out.push({
         cells: [
           pd ? { date: true, v: excelSerial(pd) } : norm(g(row, "Date Created")), g(row, "Day"),
-          nm.name, g(row, "email"),
+          nm.name, firstName(nm.name), g(row, "email"),
           toNum(g(row, "phone_number")), toNum(g(row, "country_code")), toNum(g(row, "without country code")),
           "NA", dash(g(row, "age_group")), prof,
           naIf(g(row, "experience_in_years")), g(row, "form_id.slug"), g(row, "Platform"), lead,
@@ -571,7 +587,7 @@
       });
     });
     ws["!ref"] = XLSX.utils.encode_range({ s: { c: 0, r: 0 }, e: { c: OUT_HEADERS.length - 1, r: rows.length } });
-    ws["!cols"] = [16,8,20,30,14,12,18,10,10,28,12,26,12,10].map(w => ({ wch: w }));   // msg1-msg4 keep default width
+    ws["!cols"] = [16,8,20,14,30,14,12,18,10,10,28,12,26,12,10].map(w => ({ wch: w }));   // msg1-msg4 keep default width
     return ws;
   }
 
@@ -581,7 +597,7 @@
     return wb;
   }
 
-  return { merge, toWorkbook, cleanName, NAME_PLACEHOLDER, OUT_HEADERS, SOURCE_ORDER, parseDMY, dayLabel };
+  return { merge, toWorkbook, cleanName, firstName, NAME_PLACEHOLDER, OUT_HEADERS, SOURCE_ORDER, parseDMY, dayLabel };
 });
 
 /* Raw-input transformers: raw exports → sorted-equivalent AOAs feeding the existing merge */
@@ -869,7 +885,7 @@
   if (typeof module !== "undefined" && module.exports) module.exports = factory();
   else root.Engine = factory();
 })(typeof self !== "undefined" ? self : this, function () {
-  const WIDTHS = [16,8,20,30,14,12,18,10,10,28,12,26,12,10];
+  const WIDTHS = [16,8,20,14,30,14,12,18,10,10,28,12,26,12,10];
   const OUT_NAME = "Total_Sorted_Data_File__Main__Exotic__Bootcamp__Merged.xlsx";
 
   // Native deflate-raw (CompressionStream) when the browser has it; null means "use the SheetJS writer instead".
