@@ -300,7 +300,7 @@
 
   <div class="meet">
     <button id="flow" disabled>Let the waters meet</button>
-    <div class="hint">Merges the two into one Total sheet of 19 columns, tidies the name column, and downloads the workbook.</div>
+    <div class="hint">Merges the two into one Total sheet of 19 columns, keeps every date as DD/MM/YYYY hh:mm, tidies the name column, and downloads the workbook.</div>
     <div id="status" aria-live="polite"></div>
   </div>
 </main>
@@ -323,10 +323,15 @@
 })(typeof self !== "undefined" ? self : this, function () {
 
   const OUT_HEADERS = ["createdAt","Day","name","First Name","email","phoneNumber","country_code",
-    "without country code","Amount","AgeGroup","Profession (PG)","Exp","paymentSlug","platform","Lead",
+    "without country code","Amount","AgeGroup","Profession (PG)","Experience","paymentSlug","platform","Lead",
     "msg1","msg2","msg3","msg4"];
   const SOURCE_ORDER = ["Main","Exotic","Bootcamp"];   // row order inside the Total sheet
   const DOW  = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+  // createdAt is always written as a real date-time shown as DD/MM/YYYY hh:mm (24-hour), whatever shape it arrived in.
+  // The slashes are escaped so Excel cannot swap them for the computer's regional separator; the old built-in
+  // "m/d/yy h:mm" followed each machine's regional settings, which is why it looked different from place to place.
+  const DATE_Z = "dd\\/mm\\/yyyy hh:mm";
+  const COL_WIDTHS = [17,8,20,14,30,14,12,18,10,10,28,36,26,12,10];   // msg1-msg4 keep the default width
 
   // "What we will cover" messages, from the Profession-wise Message sheet (Oct 2026). Each group holds msg1 to msg4;
   // MSG_GROUP maps the Profession (PG) value to its group. Other, Sales, blank and anything new fall to GENERIC.
@@ -368,7 +373,7 @@
   const toNum = v => { const s = norm(v); return /^\d+$/.test(s) ? Number(s) : v; };
   const toAmt = v => { const s = norm(v); const n = Number(s); return (s !== "" && isFinite(n)) ? n : v; };
   const dash  = v => norm(v) === "" ? "---" : v;   // blank AgeGroup / Profession → "---"
-  const naIf  = v => norm(v) === "" ? "NA"  : v;   // blank Exp → "NA"
+  const naIf  = v => norm(v) === "" ? "NA"  : v;   // blank Experience → "NA"
 
   // Name hygiene. Customers type phone numbers, dates, emojis, handles, initials and placeholders into the name box.
   // A name is kept exactly as typed when it looks like one. A name with digits stuck to it ("Raj 007", "Ratan Dewasi11")
@@ -438,10 +443,34 @@
         || words[0] || name;
   }
 
-  function parseDMY(s) { // "23-08-2026 0.37"  (dd-mm-yyyy H.MM)
-    const m = norm(s).match(/^(\d{1,2})-(\d{1,2})-(\d{4})\s+(\d{1,2})\.(\d{1,2})/);
-    if (!m) return null;
-    return { d:+m[1], mo:+m[2], y:+m[3], hh:+m[4], mi:+m[5] };
+  // Reads a date-time in any shape the exports arrive in and returns its parts, or null when it is not a date.
+  // The day comes first, the clock is 24-hour unless am/pm is written, and times are IST as given:
+  //   "06/12/2026 22:31"   "06-12-2026 22.31"   "06/12/2026 10:31:05 PM"   "06/12/2026"   "2026-12-06 22:31"
+  //   "2026-12-06T17:01:24.345Z" (carries a zone, so it is moved to IST)   46362.9382 (Excel serial in a sorted workbook)
+  const WHEN_DMY = /^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})(?:[\sT,]+(\d{1,2})[:.](\d{1,2})(?:[:.]\d{1,2})?(?:\s*([ap])\.?m\.?)?)?$/i;
+  const WHEN_ISO = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[\sT]+(\d{1,2}):(\d{1,2})(?::\d{1,2}(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i;
+  const IST_MIN = 330;
+  function whenFromMs(ms) {
+    const t = new Date(ms);
+    return { d: t.getUTCDate(), mo: t.getUTCMonth() + 1, y: t.getUTCFullYear(), hh: t.getUTCHours(), mi: t.getUTCMinutes() };
+  }
+  function whenFromParts(y, mo, d, hh, mi, ap, zone) {
+    if (ap) { if (hh < 1 || hh > 12) return null; hh = hh % 12 + (/p/i.test(ap) ? 12 : 0); }
+    if (mo < 1 || mo > 12 || d < 1 || hh > 23 || mi > 59) return null;
+    const ms = Date.UTC(y, mo - 1, d, hh, mi);
+    if (new Date(ms).getUTCDate() !== d) return null;                    // 31/02 and the like
+    if (!zone) return { d, mo, y, hh, mi };
+    const off = /z/i.test(zone) ? 0 : (zone[0] === "-" ? -1 : 1) * (+zone.slice(1, 3) * 60 + +zone.slice(-2));
+    return whenFromMs(ms + (IST_MIN - off) * 60000);
+  }
+  function parseWhen(v) {
+    const s = norm(v);
+    if (/^\d{5}(\.\d+)?$/.test(s)) return whenFromMs(Date.UTC(1899, 11, 30) + Math.floor(Number(s) * 1440 + 1e-6) * 60000);
+    let m = s.match(WHEN_DMY);
+    if (m) return whenFromParts(+m[3], +m[2], +m[1], +(m[4] || 0), +(m[5] || 0), m[6], "");
+    m = s.match(WHEN_ISO);
+    if (m) return whenFromParts(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0), "", m[6] || "");
+    return null;
   }
   function excelSerial(p) {
     const days = Math.round((Date.UTC(p.y, p.mo - 1, p.d) - Date.UTC(1899, 11, 30)) / 86400000);
@@ -484,12 +513,12 @@
     const g = (row, h) => (H[h] !== undefined && row[H[h]] !== undefined) ? row[H[h]] : "";
     for (let r = 1; r < aoa.length; r++) {
       const row = aoa[r]; if (blankRow(row)) continue;
-      const p = parseDMY(g(row, "createdAt"));
+      const p = parseWhen(g(row, "createdAt"));
       const prof = mapProf(g(row, "Profession (PG)"));
       const nm = cleanName(g(row, "name"));
       out.push({
         cells: [
-          p ? { date: true, v: excelSerial(p) } : g(row, "createdAt"),
+          p ? { date: true, v: excelSerial(p) } : norm(g(row, "createdAt")),
           p ? dayLabel(p) : "",
           nm.name, firstName(nm.name), g(row, "email"),
           toNum(g(row, "phoneNumber")), toNum(g(row, "country_code")), toNum(g(row, "without country code")),
@@ -501,7 +530,8 @@
         email: norm(g(row, "email")).toLowerCase(),
         prof,
         age:   norm(g(row, "AgeGroup")),
-        nameFix: nm.fix
+        nameFix: nm.fix,
+        dateOk: !!p
       });
     }
     return out;
@@ -510,25 +540,29 @@
   function buildLeadRows(aoa, lead) {
     const H = headerIndex(aoa[0]); const out = [];
     const g = (row, h) => (H[h] !== undefined && row[H[h]] !== undefined) ? row[H[h]] : "";
+    // Experience comes from the lead export's "experience" answer; the old experience_in_years column is no longer read.
+    const EXP = H["experience"] !== undefined ? "experience" : "Experience";
     for (let r = 1; r < aoa.length; r++) {
       const row = aoa[r]; if (blankRow(row)) continue;
-      const pd = parseDMY(g(row, "Date Created"));
+      const pd = parseWhen(g(row, "Date Created"));
       const prof = mapProf(g(row, "current_profession"));
       const nm = cleanName(g(row, "name"));
       out.push({
         cells: [
-          pd ? { date: true, v: excelSerial(pd) } : norm(g(row, "Date Created")), g(row, "Day"),
+          pd ? { date: true, v: excelSerial(pd) } : norm(g(row, "Date Created")),
+          norm(g(row, "Day")) !== "" ? g(row, "Day") : (pd ? dayLabel(pd) : ""),
           nm.name, firstName(nm.name), g(row, "email"),
           toNum(g(row, "phone_number")), toNum(g(row, "country_code")), toNum(g(row, "without country code")),
           "NA", dash(g(row, "age_group")), prof,
-          naIf(g(row, "experience_in_years")), g(row, "form_id.slug"), g(row, "Platform"), lead,
+          naIf(g(row, EXP)), g(row, "form_id.slug"), g(row, "Platform"), lead,
           ...msgsFor(prof)
         ],
         phone: norm(g(row, "phone_number")),
         email: norm(g(row, "email")).toLowerCase(),
         prof,
         age:   norm(g(row, "age_group")),
-        nameFix: nm.fix
+        nameFix: nm.fix,
+        dateOk: !!pd
       });
     }
     return out;
@@ -566,6 +600,7 @@
                         paid: mainAll.length - mainK.length },
         names: { replaced: total.reduce((n, r) => n + (r.nameFix === "replaced" ? 1 : 0), 0),
                  trimmed:  total.reduce((n, r) => n + (r.nameFix === "trimmed"  ? 1 : 0), 0) },
+        dates: { unread: total.reduce((n, r) => n + (r.dateOk ? 0 : 1), 0) },   // left as typed, not DD/MM/YYYY hh:mm
         counts: Object.fromEntries(SOURCE_ORDER.map(s => [s, bySource[s].length]))
       }
     };
@@ -581,13 +616,13 @@
       row.cells.forEach((val, c) => {
         if (val === null || val === undefined) return;
         const addr = XLSX.utils.encode_cell({ r: i + 1, c });
-        if (typeof val === "object" && val.date) ws[addr] = { t: "n", v: val.v, z: "m/d/yy h:mm" };
+        if (typeof val === "object" && val.date) ws[addr] = { t: "n", v: val.v, z: DATE_Z };
         else if (typeof val === "number")        ws[addr] = c === PHONE_COL ? { t: "n", v: val, z: "0" } : { t: "n", v: val };
         else { const s = String(val); if (s === "") return; ws[addr] = c === PHONE_COL ? { t: "s", v: s, z: "0" } : { t: "s", v: s }; }
       });
     });
     ws["!ref"] = XLSX.utils.encode_range({ s: { c: 0, r: 0 }, e: { c: OUT_HEADERS.length - 1, r: rows.length } });
-    ws["!cols"] = [16,8,20,14,30,14,12,18,10,10,28,12,26,12,10].map(w => ({ wch: w }));   // msg1-msg4 keep default width
+    ws["!cols"] = COL_WIDTHS.map(w => ({ wch: w }));
     return ws;
   }
 
@@ -597,7 +632,7 @@
     return wb;
   }
 
-  return { merge, toWorkbook, cleanName, firstName, NAME_PLACEHOLDER, OUT_HEADERS, SOURCE_ORDER, parseDMY, dayLabel };
+  return { merge, toWorkbook, cleanName, firstName, NAME_PLACEHOLDER, OUT_HEADERS, SOURCE_ORDER, DATE_Z, COL_WIDTHS, parseWhen, dayLabel };
 });
 
 /* Raw-input transformers: raw exports → sorted-equivalent AOAs feeding the existing merge */
@@ -705,6 +740,7 @@
   function transformLeadRaw(aoa) {
     const H = hIdx(aoa[0]);
     const g = (row, h) => (H[h] !== undefined && row[H[h]] !== undefined) ? row[H[h]] : "";
+    const EXP = H["experience"] !== undefined ? "experience" : "Experience";   // replaces experience_in_years
     const rows = [];
     for (let r = 1; r < aoa.length; r++) {
       const row = aoa[r];
@@ -720,13 +756,13 @@
       rows.push({
         ts: t.getTime(), ord: r, pn, email: norm(g(row, "email")), isbc: slug.startsWith("ai-bootcamp"),
         out: [fmtDate(y, mo, dy, hh, mi), dayOf(y, mo, dy), g(row, "name"), g(row, "email"), pn, cc, wo,
-              g(row, "current_profession"), g(row, "experience_in_years"), g(row, "age_group"), slug, platformOf(slug)]
+              g(row, "current_profession"), g(row, EXP), g(row, "age_group"), slug, platformOf(slug)]
       });
     }
     rows.sort((a, b) => a.ts - b.ts || a.ord - b.ord);
     // Bootcamp leads outrank Exotic: a person present in both stays in Bootcamp
     const kept = onePass(rows.filter(r => r.isbc).concat(rows.filter(r => !r.isbc)), "pn", "email");
-    const header = ["Date Created","Day","name","email","phone_number","country_code","without country code","current_profession","experience_in_years","age_group","form_id.slug","Platform"];
+    const header = ["Date Created","Day","name","email","phone_number","country_code","without country code","current_profession","experience","age_group","form_id.slug","Platform"];
     return {
       exAoa: [header, ...kept.filter(r => !r.isbc).map(r => r.out)],
       bcAoa: [header, ...kept.filter(r => r.isbc).map(r => r.out)],
@@ -815,13 +851,14 @@
   }
 
   /* ---- the Total workbook ---- */
-  const DATE_Z = "m/d/yy h:mm", PHONE_Z = "0";
+  const PHONE_Z = "0";
 
   // A two-row stand-in using the same cell kinds in the same order, so styles.xml and the part list come out the same.
-  function skeleton(XLSX, OUT_HEADERS, PHONE_COL, colWidths) {
+  // dateZ is the createdAt display format (MergeCore.DATE_Z); SheetJS records it in styles.xml.
+  function skeleton(XLSX, OUT_HEADERS, PHONE_COL, colWidths, dateZ) {
     const ws = {};
     OUT_HEADERS.forEach((h, c) => { ws[COLS[c] + "1"] = c === PHONE_COL ? { t: "s", v: h, z: PHONE_Z } : { t: "s", v: h }; });
-    ws["A2"] = { t: "n", v: 1, z: DATE_Z }; ws["B2"] = { t: "s", v: "x" };
+    ws["A2"] = { t: "n", v: 1, z: dateZ }; ws["B2"] = { t: "s", v: "x" };
     ws[COLS[PHONE_COL] + "2"] = { t: "n", v: 1, z: PHONE_Z }; ws[COLS[PHONE_COL + 1] + "2"] = { t: "n", v: 1 };
     ws["!ref"] = XLSX.utils.encode_range({ s: { c: 0, r: 0 }, e: { c: OUT_HEADERS.length - 1, r: 1 } });
     ws["!cols"] = colWidths.map(w => ({ wch: w }));
@@ -868,8 +905,8 @@
   }
 
   // rows: merged rows ({cells}) in output order. Returns the .xlsx bytes as an ArrayBuffer.
-  async function writeTotal(XLSX, OUT_HEADERS, PHONE_COL, colWidths, rows, deflateRaw) {
-    const sk = skeleton(XLSX, OUT_HEADERS, PHONE_COL, colWidths);
+  async function writeTotal(XLSX, OUT_HEADERS, PHONE_COL, colWidths, rows, deflateRaw, dateZ) {
+    const sk = skeleton(XLSX, OUT_HEADERS, PHONE_COL, colWidths, dateZ);
     const parts = buildParts(sk, OUT_HEADERS, PHONE_COL, rows);
     const swap = (entry, xml) => { const data = encode(xml); entry.data = data; entry.usize = data.length; entry.crc = crc32(data); };
     swap(sk.sheet, parts.sheetXml); swap(sk.sst, parts.sstXml);
@@ -885,7 +922,6 @@
   if (typeof module !== "undefined" && module.exports) module.exports = factory();
   else root.Engine = factory();
 })(typeof self !== "undefined" ? self : this, function () {
-  const WIDTHS = [16,8,20,14,30,14,12,18,10,10,28,12,26,12,10];
   const OUT_NAME = "Total_Sorted_Data_File__Main__Exotic__Bootcamp__Merged.xlsx";
 
   // Native deflate-raw (CompressionStream) when the browser has it; null means "use the SheetJS writer instead".
@@ -940,8 +976,11 @@
       if (!(state.main && state.ex)) throw new Error("both exports are needed");
       const result = MergeCore.merge(state.main.aoa, state.ex.exAoa, state.ex.bcAoa);
       const PHONE_COL = MergeCore.OUT_HEADERS.indexOf("phoneNumber");
+      // Register the createdAt format under id 164, the id Excel itself gives a workbook's first custom format.
+      // It is done here, just before writing, because reading an .xlsx resets SheetJS's format table.
+      XLSX.SSF.load(MergeCore.DATE_Z, 164);
       let buffer;
-      if (deflateRaw) buffer = await FastOut.writeTotal(XLSX, MergeCore.OUT_HEADERS, PHONE_COL, WIDTHS, result.sheets.Total, deflateRaw);
+      if (deflateRaw) buffer = await FastOut.writeTotal(XLSX, MergeCore.OUT_HEADERS, PHONE_COL, MergeCore.COL_WIDTHS, result.sheets.Total, deflateRaw, MergeCore.DATE_Z);
       else buffer = XLSX.write(MergeCore.toWorkbook(XLSX, result), { bookType: "xlsx", type: "array", compression: true, bookSST: true });
       return { stats: result.stats, buffer };
     }
@@ -1024,6 +1063,9 @@ function nameNote(n) {
   if (n.replaced) bits.push(`${fmt(n.replaced)} that weren’t names (numbers, symbols, placeholders) now read “${MergeCore.NAME_PLACEHOLDER}”`);
   if (n.trimmed)  bits.push(`${fmt(n.trimmed)} had stray digits removed`);
   return bits.length ? ` Names: ${bits.join("; ")}.` : ``;
+}
+function dateNote(d) {
+  return d && d.unread ? ` Dates: ${fmt(d.unread)} could not be read as a date and were left as typed.` : ``;
 }
 
 function renderSlots() {
@@ -1129,7 +1171,7 @@ flowBtn.addEventListener("click", async () => {
       `Already-paid duplicates let go: ${fmt(d.exotic)} from Exotic, ${fmt(d.bootcamp)} from Bootcamp` +
       (d.paid ? `, ${fmt(d.paid)} overlapping paid rows` : ``) +
       `. Matched by phone or email, keeping Main, then Bootcamp, then Exotic.` +
-      nameNote(res.stats.names);
+      nameNote(res.stats.names) + dateNote(res.stats.dates);
 
     const r = oneEl.getBoundingClientRect();
     Lake.ripple(r.left + r.width / 2, r.top + r.height * .62, 7, true); Lake.surge();
